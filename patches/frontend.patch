@@ -1,0 +1,205 @@
+diff --git a/src/common/entity/get_states.ts b/src/common/entity/get_states.ts
+index 1ac7168..9b57999 100644
+--- a/src/common/entity/get_states.ts
++++ b/src/common/entity/get_states.ts
+@@ -236,7 +236,7 @@ const FIXED_DOMAIN_ATTRIBUTE_STATES = {
+     ],
+   },
+   switch: {
+-    device_class: ["outlet", "switch"],
++    device_class: ["breaker", "outlet", "switch"],
+   },
+   update: {
+     device_class: ["firmware"],
+diff --git a/src/panels/config/entities/entity-registry-settings-editor.ts b/src/panels/config/entities/entity-registry-settings-editor.ts
+index a401f68..e329a18 100644
+--- a/src/panels/config/entities/entity-registry-settings-editor.ts
++++ b/src/panels/config/entities/entity-registry-settings-editor.ts
+@@ -148,6 +148,7 @@ export const OVERRIDE_DEVICE_CLASSES = {
+   ],
+ };
+ 
++const SWITCH_AS_DEVICE_CLASSES = ["outlet", "breaker"];
+ const SWITCH_AS_DOMAINS = ["cover", "fan", "light", "lock", "siren", "valve"];
+ const SWITCH_AS_DOMAINS_INVERT = ["cover", "lock", "valve"];
+ 
+@@ -680,17 +681,19 @@ export class EntityRegistrySettingsEditor extends LitElement {
+               >
+                 ${domainToName(this.hass.localize, "switch")}
+               </ha-dropdown-item>
+-              <ha-dropdown-item
+-                value="outlet"
+-                .selected=${
+-                  this._switchAsDomain === "switch" &&
+-                  this._effectiveDeviceClass === "outlet"
+-                }
+-              >
+-                ${this.hass.localize(
+-                  "ui.dialogs.entity_registry.editor.device_classes.switch.outlet"
+-                )}
+-              </ha-dropdown-item>
++              ${SWITCH_AS_DEVICE_CLASSES.map(
++                (deviceClass) => html`
++                  <ha-dropdown-item
++                    .value=${deviceClass}
++                    .selected=${
++                      this._switchAsDomain === "switch" &&
++                      this._effectiveDeviceClass === deviceClass
++                    }
++                  >
++                    ${this._switchAsLabel("switch", deviceClass)}
++                  </ha-dropdown-item>
++                `
++              )}
+               <wa-divider></wa-divider>
+               ${this._switchAsDomainsSorted(
+                 SWITCH_AS_DOMAINS,
+@@ -1688,15 +1691,12 @@ export class EntityRegistrySettingsEditor extends LitElement {
+       return;
+     }
+ 
+-    // If value is "outlet" that means the user kept the "switch" domain, but actually changed
+-    // the device_class of the switch to "outlet".
+-    this._switchAsDomain = value === "outlet" ? "switch" : value;
++    const isSwitchDeviceClass =
++      computeDomain(this.entry.entity_id) === "switch" &&
++      SWITCH_AS_DEVICE_CLASSES.includes(value);
++    this._switchAsDomain = isSwitchDeviceClass ? "switch" : value;
+ 
+-    if (
+-      (computeDomain(this.entry.entity_id) === "switch" &&
+-        value === "outlet") ||
+-      value === "switch"
+-    ) {
++    if (isSwitchDeviceClass || value === "switch") {
+       this._deviceClass = value === this._originalDeviceClass ? null : value;
+     }
+   }
+@@ -1987,9 +1987,9 @@ export class EntityRegistrySettingsEditor extends LitElement {
+         return domainToName(this.hass.localize, "switch");
+       }
+ 
+-      if (deviceClass === "outlet") {
++      if (SWITCH_AS_DEVICE_CLASSES.includes(deviceClass)) {
+         return this.hass.localize(
+-          "ui.dialogs.entity_registry.editor.device_classes.switch.outlet"
++          `ui.dialogs.entity_registry.editor.device_classes.switch.${deviceClass}`
+         );
+       }
+ 
+diff --git a/src/translations/en.json b/src/translations/en.json
+index 6aace88..ffb8fce 100644
+--- a/src/translations/en.json
++++ b/src/translations/en.json
+@@ -2361,6 +2361,7 @@
+               "shutter": "Shutter"
+             },
+             "switch": {
++              "breaker": "Breaker",
+               "outlet": "Outlet"
+             }
+           },
+diff --git a/test/common/entity/get_states.test.ts b/test/common/entity/get_states.test.ts
+index e7ca252..93ac8a7 100644
+--- a/test/common/entity/get_states.test.ts
++++ b/test/common/entity/get_states.test.ts
+@@ -1,6 +1,9 @@
+ import type { HassEntities, HassEntity } from "home-assistant-js-websocket";
+ import { beforeEach, describe, expect, it } from "vitest";
+-import { getStates } from "../../../src/common/entity/get_states";
++import {
++  getStates,
++  getStatesDomain,
++} from "../../../src/common/entity/get_states";
+ 
+ describe("getStates", () => {
+   let mockStates: HassEntities;
+@@ -118,6 +121,14 @@ describe("getStates", () => {
+   });
+ 
+   describe("Fixed domain attribute states", () => {
++    it("offers breaker as a switch device_class without any live switches", () => {
++      expect(getStatesDomain({}, "en", "switch", "device_class")).toEqual([
++        "breaker",
++        "outlet",
++        "switch",
++      ]);
++    });
++
+     it("should return binary sensor device classes", () => {
+       const entity = createMockEntity("binary_sensor.test");
+       const result = getStates(mockStates, "en", entity, "device_class");
+diff --git a/test/e2e/app.spec.ts b/test/e2e/app.spec.ts
+index fa83b71..9374911 100644
+--- a/test/e2e/app.spec.ts
++++ b/test/e2e/app.spec.ts
+@@ -7,6 +7,7 @@
+ import { expect, test } from "@playwright/test";
+ import { load } from "js-yaml";
+ import { readFileSync } from "node:fs";
++import type { ExtEntityRegistryEntry } from "../../src/data/entity/entity_registry";
+ import {
+   appSidebar,
+   appSidebarConfig,
+@@ -662,6 +663,61 @@ test.describe("Light more-info dialog", () => {
+   }
+ });
+ 
++test("selects Breaker as a device class in the switch Show as menu", async ({
++  page,
++}) => {
++  const entityId = "switch.test_breaker";
++  await goToPanel(page, "/?scenario=light-more-info#/lovelace");
++
++  await page.evaluate(async (id) => {
++    const hass = window.__mockHass;
++    const fixture = await hass.callWS<ExtEntityRegistryEntry>({
++      type: "config/entity_registry/get",
++      entity_id: "light.test_light",
++    });
++    hass.addEntities([
++      {
++        entity_id: id,
++        state: "on",
++        attributes: { friendly_name: "Test Breaker", device_class: "switch" },
++      },
++    ]);
++    hass.mockWS("config/entity_registry/get", () => ({
++      ...fixture,
++      id: "test_breaker",
++      entity_id: id,
++      unique_id: "test_breaker_unique_id",
++      original_name: "Test Breaker",
++      original_device_class: "switch",
++    }));
++  }, entityId);
++
++  const dialog = await openMoreInfoDialog(
++    page,
++    entityId,
++    "settings",
++    "entity-registry-settings-editor"
++  );
++  const showAs = dialog.locator("ha-select").filter({
++    has: page.locator('ha-picker-field[aria-label="Show as"]'),
++  });
++  const field = showAs.locator("ha-picker-field");
++  const switchOption = showAs.locator('ha-dropdown-item[value="switch"]');
++  await expect(switchOption).toHaveJSProperty("selected", true);
++  await field.click();
++  await showAs
++    .locator("ha-dropdown-item")
++    .getByText("Breaker", { exact: true })
++    .click();
++  await expect(field).toHaveJSProperty("value", "Breaker");
++  await expect(dialog.getByRole("button", { name: "Update" })).toBeEnabled();
++
++  await field.click();
++  await switchOption.click();
++  await expect(switchOption).toHaveJSProperty("selected", true);
++  await expect(dialog.getByRole("button", { name: "Update" })).toBeDisabled();
++});
++
+ test.describe("Weather more-info forecast", () => {
+   test("switches the rendered forecast when a tab is selected", async ({
+     page,
